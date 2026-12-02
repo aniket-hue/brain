@@ -4,8 +4,11 @@
   brain import            load memory files + dale lessons (cheap, mtime-gated)
   brain recall <text>     dry-run what a prompt would inject (logs nothing)
   brain show <id>         full text of one memory, plus its links
+  brain add <name> <kind> <gist> <text>   save a memory for the project of the current dir
+                          (kind: feedback | user | project | reference)
   brain stats             counts + injection totals
   brain savings           scan transcripts, write ~/.brain/savings.html, open it
+  brain map               write ~/.brain/map.html (live graph + feed of every hook run), open it
   brain hook              Claude Code hook (SessionStart / UserPromptSubmit), JSON on stdin
 """
 import glob, hashlib, json, os, re, sqlite3, sys, time
@@ -17,9 +20,9 @@ DB = os.path.join(DIR, "brain.db")
 PROJECTS = os.path.join(HOME, ".claude/projects")
 DALE = os.path.join(HOME, ".dale")
 GO_LIVE = "2026-12-02"  # brain + handoff went live
-# Claude Code already loads MEMORY.md for the exact project dir, so its gists are in context.
-# Flip to False if built-in auto memory gets turned off; then brain serves those too.
-HARNESS_LOADS_MEMORY = True
+# True only while Claude Code's own auto memory loads MEMORY.md (then brain skips those gists).
+# Off since 2026-12-02 (autoMemoryEnabled: false): brain is the only memory source.
+HARNESS_LOADS_MEMORY = False
 PROMPT_BUDGET = 400  # tokens per prompt injection
 START_BUDGET = 500  # tokens at session start
 START_TOP = 10
@@ -75,6 +78,8 @@ def db():
       inp int, out int, cw int, cr int, ctx int);
     create table if not exists prompts(uuid text primary key, ts text, project text, session text);
     create table if not exists scanned(path text primary key, offset int);
+    create table if not exists events(id integer primary key, ts real, session text, event text, project text,
+      terms text, cands text, note text);
     """)
     return c
 
@@ -85,7 +90,7 @@ def frontmatter(raw):
     m = re.match(r"---\n(.*?)\n---\n?(.*)", raw, re.S)
     if not m:
         return {}, raw
-    meta = dict(re.findall(r"^\s*(\w+):\s*(.+?)\s*$", m.group(1), re.M))
+    meta = dict(re.findall(r"^[ \t]*(\w+):[ \t]*(.+?)[ \t]*$", m.group(1), re.M))  # [ \t]: never across lines
     return meta, m.group(2).strip()
 
 
@@ -177,9 +182,15 @@ def loaded_by_harness(row, here):
     return HARNESS_LOADS_MEMORY and row["automem"] and row["project"] == here
 
 
-def recall(c, prompt, here, session=None):
+def recall(c, prompt, here, session=None, trace=None):
+    trace = {} if trace is None else trace
     ts = terms(prompt)
-    if len(ts) < MIN_TERMS or prompt.lstrip().startswith(("/", "<")):
+    trace.update(terms=ts, cands=[])
+    if prompt.lstrip().startswith(("/", "<")):
+        trace["note"] = "command or system text, skipped"
+        return []
+    if len(ts) < MIN_TERMS:
+        trace["note"] = f"only {len(ts)} useful words, need {MIN_TERMS}"
         return []
     need = max(2, (len(ts) + 3) // 4)  # distinct terms a memory must contain: 2, or 25% of a long prompt
     q = " OR ".join(f'"{t}"' for t in ts)
@@ -189,21 +200,38 @@ def recall(c, prompt, here, session=None):
     if session:
         seen = {r[0] for r in c.execute("select memory_id from injections where session=?", (session,))}
     out = []
+    cands = {}
     for r in rows:
-        if r["id"] in seen or loaded_by_harness(r, here) or not visible(r["project"], here):
-            continue
         gist, body = r["gist"].lower(), r["text"].lower()
         hits = sum(1 for t in ts if re.search(rf"\b{t}", gist + " " + body))
         gist_hits = sum(1 for t in ts if re.search(rf"\b{t}", gist))
-        if hits < need or gist_hits < 2:
-            continue  # noise floor: several prompt words overall, two of them in the gist
-        out.append((r["score"], -hits, r))  # bm25: more negative = better
+        if r["id"] in seen:
+            why = "already shown this session"
+        elif loaded_by_harness(r, here):
+            why = "loaded by harness"
+        elif not visible(r["project"], here):
+            why = "other project"
+        elif hits < need:
+            why = f"{hits} words matched, need {need}"
+        elif gist_hits < 2:
+            why = f"{gist_hits} words in gist, need 2"  # noise floor: two prompt words in the gist
+        else:
+            why = "over budget"
+            out.append((r["score"], -hits, r))  # bm25: more negative = better
+        cands[r["id"]] = [r["id"], hits, gist_hits, why]
     out.sort(key=lambda x: x[:2])
-    return pick([r for _, _, r in out], PROMPT_BUDGET)
+    chosen = pick([r for _, _, r in out], PROMPT_BUDGET)
+    for r in chosen:
+        cands[r["id"]][3] = "injected"
+    trace["cands"] = list(cands.values())[:20]
+    trace["note"] = f"{len(chosen)} injected of {len(rows)} matches" if rows else "no memory shares a word"
+    return chosen
 
 
 def session_start(c, here, session=None):
-    rows = c.execute("select * from memories order by activation desc, mtime desc").fetchall()
+    # Rules first (feedback, user), then most used, then newest.
+    rows = c.execute("""select * from memories order by kind not in ('feedback', 'user'),
+        activation desc, mtime desc""").fetchall()
     rows = [r for r in rows if r["project"] and visible(r["project"], here) and not loaded_by_harness(r, here)]
     return pick(rows, START_BUDGET)[:START_TOP]
 
@@ -244,17 +272,50 @@ def hook():
     # The session's project dir decides what the harness already loaded; cwd moves when the shell cds.
     here = os.path.basename(os.path.dirname(tp)) if tp else enc(d.get("cwd") or os.getcwd())
     c = db()
+    trace = {}
     if event == "SessionStart":
         do_import(c, quiet=True)
         rows, title = session_start(c, here), "brain: memories for this project"
+        trace = dict(terms=[], cands=[[r["id"], 0, 0, "injected"] for r in rows], note=f"{len(rows)} rules and top memories")
     elif event == "UserPromptSubmit":
-        rows, title = recall(c, d.get("prompt", ""), here, session), "brain: memories that match this message"
+        prompt = d.get("prompt", "")
+        rows, title = recall(c, prompt, here, session, trace), "brain: memories that match this message"
+        if SECRET.search(prompt):
+            trace = dict(terms=[], cands=trace["cands"], note="prompt looks like it holds a secret, words not kept")
     else:
         return
-    if not rows:
-        return
-    log(c, rows, session, event)
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": render(rows, title)}}))
+    if rows:
+        log(c, rows, session, event)
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": render(rows, title)}}))
+    c.execute("insert into events(ts, session, event, project, terms, cands, note) values (?,?,?,?,?,?,?)",
+              (time.time(), session, event, here, json.dumps(trace["terms"]), json.dumps(trace["cands"]), trace["note"]))
+    c.execute("delete from events where id <= (select max(id) - 500 from events)")
+    c.commit()
+    write_live(c)
+
+
+def project_dir(cwd):
+    # The longest existing ~/.claude/projects dir that is this dir or a parent; else this dir's own name.
+    here = enc(cwd)
+    dirs = [d for d in os.listdir(PROJECTS) if here.startswith(d)]
+    return max(dirs, key=len) if dirs else here
+
+
+def add(c, name, kind, gist, text):
+    # Memory files stay the source of truth: write one, then import it.
+    name = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    if SECRET.search(gist + " " + text):
+        sys.exit("brain: refused, this looks like it holds a secret")
+    d = os.path.join(PROJECTS, project_dir(os.getcwd()), "memory")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, name + ".md")
+    gist = gist.replace("\n", " ")
+    with open(path, "w") as f:
+        f.write(f"---\nname: {name}\ndescription: {gist}\nmetadata:\n  type: {kind}\n---\n\n{text.strip()}\n")
+    do_import(c, quiet=True)
+    write_live(c)
+    mid = c.execute("select id from memories where source=?", (path,)).fetchone()
+    print(f"brain: saved #{mid[0] if mid else '?'} {path}")
 
 
 # ---------- savings ----------
@@ -357,18 +418,58 @@ def report(c):
                 days=[dict(day=k, **v) for k, v in sorted(days.items())], memories=mem)
 
 
-def savings(c):
-    t = time.time()
-    print("brain: scanning transcripts (first run reads everything, later runs only new lines)...", file=sys.stderr)
-    scan(c)
-    data = report(c)
-    page = open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "savings.html")).read()
-    out = os.path.join(DIR, "savings.html")
+def write_page(name, data):
+    # Pages live in ~/.brain, never in the repo: they embed memory text.
+    page = open(os.path.join(os.path.dirname(os.path.realpath(__file__)), name)).read()
+    out = os.path.join(DIR, name)
     with open(out, "w") as f:
-        f.write(page.replace("/*DATA*/null", json.dumps(data)))
-    print(f"brain: wrote {out} in {time.time() - t:.0f}s", file=sys.stderr)
+        f.write(page.replace("/*DATA*/null", json.dumps(data).replace("</", "<\\/")))
+    print(f"brain: wrote {out}", file=sys.stderr)
     if "--no-open" not in sys.argv:
         os.system(f"open '{out}'")
+
+
+def savings(c):
+    print("brain: scanning transcripts (first run reads everything, later runs only new lines)...", file=sys.stderr)
+    scan(c)
+    write_page("savings.html", report(c))
+
+
+def short(project):
+    return re.sub(r"^-Users-[^-]+-(Documents-)?(PersonalProjects-|Projects-)?", "", project) or "global"
+
+
+def write_live(c):
+    # map.html re-adds <script src=live.js> every second: file:// pages cannot fetch, but they can load scripts.
+    uses = dict(c.execute("select memory_id, count(*) from injections group by memory_id").fetchall())
+    keys = dict(c.execute("select key, id from memories").fetchall())
+    def name(r):  # lesson keys are hashes: name them by their first words instead
+        if r["kind"] == "lesson":
+            return "-".join(re.findall(r"[a-z0-9]+", r["gist"].lower())[:4])
+        return r["key"].split("/")[-1]
+
+    nodes = [dict(id=r["id"], name=name(r), gist=r["gist"], text=r["text"],
+                  kind=r["kind"], uses=uses.get(r["id"], 0), project=short(r["project"]),
+                  lastUsed=r["last_used"] and r["last_used"] * 1000, updated=r["mtime"] and r["mtime"] * 1000)
+             for r in c.execute("select * from memories")]
+    edges = [[src, keys[dst]] for src, dst in c.execute("select src, dst from links") if dst in keys]
+    events = [dict(id=r["id"], ts=r["ts"] * 1000, session=r["session"][:8], event=r["event"], project=short(r["project"]),
+                   terms=json.loads(r["terms"]), cands=json.loads(r["cands"]), note=r["note"])
+              for r in c.execute("select * from events order by id desc limit 150")]
+    sessions = c.execute("select count(distinct session) from injections").fetchone()[0]
+    data = dict(nodes=nodes, edges=edges, events=events, injections=sum(uses.values()), sessions=sessions,
+                generated=time.time() * 1000)
+    out = os.path.join(DIR, "live.js")
+    tmp = f"{out}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        f.write("BRAIN_LIVE(" + json.dumps(data).replace("</", "<\\/") + ");\n")
+    os.replace(tmp, out)  # atomic: the page never reads half a file
+
+
+def brain_map(c):
+    do_import(c, quiet=True)
+    write_live(c)
+    write_page("map.html", None)
 
 
 # ---------- cli ----------
@@ -396,6 +497,10 @@ def main():
         for (dst,) in c.execute("select dst from links where src=?", (r["id"],)):
             m = c.execute("select id, gist from memories where key=?", (dst,)).fetchone()
             print(f"  -> #{m['id']} {m['gist']}" if m else f"  -> {dst} (missing)")
+    elif cmd == "add":
+        if len(a) < 5:
+            sys.exit("usage: brain add <name> <kind> <gist> <text>")
+        add(c, a[1], a[2], a[3], " ".join(a[4:]))
     elif cmd == "stats":
         for k, n in c.execute("select kind, count(*) from memories group by kind"):
             print(f"{k:10} {n}")
@@ -403,6 +508,8 @@ def main():
         print(f"injections {n} ({t} tokens)")
     elif cmd == "savings":
         savings(c)
+    elif cmd == "map":
+        brain_map(c)
     else:
         print(__doc__)
 

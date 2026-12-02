@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>brain - live</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-0: #f6f6f4; --surface-1: #ffffff; --line: #e4e4e0; --edge: #c9c9c4;
+    --text-primary: #191919; --text-secondary: #666666; --flash: #fff4d6;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --live: #00b894;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --surface-0: #111111; --surface-1: #191919; --line: #2c2c2c; --edge: #444444;
+      --text-primary: #efefef; --text-secondary: #9c9c9c; --flash: #3a3220;
+      --s1: #338ced; --s2: #e76624; --s3: #00a888; --live: #00a888;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .viz-root { background: var(--surface-0); color: var(--text-primary); height: 100vh; display: grid;
+    grid-template-columns: 340px 1fr 380px; grid-template-rows: auto auto 1fr;
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; }
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; padding: 12px 20px;
+    border-bottom: 1px solid var(--line); background: var(--surface-1); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .status { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--live); }
+  .dot.off { background: var(--text-secondary); }
+  .dot.beat { animation: beat .9s ease-out; }
+  @keyframes beat { 0% { box-shadow: 0 0 0 0 var(--live); } 100% { box-shadow: 0 0 0 10px transparent; } }
+  .legend { display: flex; gap: 14px; color: var(--text-secondary); font-size: 12px; margin-left: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+  input[type=search] { margin-left: auto; width: 260px; padding: 7px 10px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface-0); color: var(--text-primary); font: inherit; }
+  .tiles { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(5, 1fr); border-bottom: 1px solid var(--line); background: var(--surface-1); }
+  .tile { padding: 12px 20px; border-right: 1px solid var(--line); }
+  .tile:last-child { border-right: 0; }
+  .tile .k { font-size: 12px; color: var(--text-secondary); }
+  .tile .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .tile .s { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .tile.flash { animation: flash 1.4s ease-out; }
+  @keyframes flash { from { background: var(--flash); } to { background: transparent; } }
+
+  #feed { border-right: 1px solid var(--line); background: var(--surface-1); overflow: auto; }
+  .ph { position: sticky; top: 0; z-index: 1; background: var(--surface-1); padding: 12px 16px 8px; font-size: 12px;
+    font-weight: 600; color: var(--text-secondary); border-bottom: 1px solid var(--line); }
+  .ev { padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 12px; }
+  .ev.new { animation: flash 2.5s ease-out; }
+  .ev .top { display: flex; gap: 8px; align-items: baseline; }
+  .ev .t { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .ev .what { font-weight: 600; }
+  .ev .n { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+  .ev .n.hit { color: var(--live); font-weight: 600; }
+  .ev .note { color: var(--text-secondary); margin-top: 2px; }
+  .ev .words { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; }
+  .ev .words span { background: var(--surface-0); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+  .ev .c { display: grid; grid-template-columns: 8px 1fr; column-gap: 6px; margin-top: 6px; cursor: pointer; align-items: baseline; }
+  .ev .c:hover .g { text-decoration: underline; }
+  .ev .c i { width: 8px; height: 8px; border-radius: 50%; transform: translateY(1px); }
+  .ev .c .g { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ev .c .why { grid-column: 2; color: var(--text-secondary); font-size: 11px; }
+  .ev .c.in .why { color: var(--live); font-weight: 600; }
+  .ev .c.out .g { color: var(--text-secondary); }
+
+  main { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
+  .tabs { display: flex; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .tabs button { font: inherit; font-size: 12px; padding: 4px 12px; border-radius: 6px; border: 1px solid transparent;
+    background: none; color: var(--text-secondary); cursor: pointer; }
+  .tabs button.on { background: var(--surface-1); border-color: var(--line); color: var(--text-primary); }
+  .tabs .hint { margin-left: auto; align-self: center; font-size: 12px; color: var(--text-secondary); }
+  #stage { position: relative; overflow: hidden; min-height: 0; }
+  svg { width: 100%; height: 100%; display: block; cursor: grab; }
+  svg.dragging { cursor: grabbing; }
+  .edge { stroke: var(--edge); stroke-width: 1.2; }
+  .node { stroke: var(--surface-1); stroke-width: 2; cursor: pointer; transition: opacity .15s; }
+  .node.sel { stroke: var(--text-primary); stroke-width: 2.5; }
+  .cluster { fill: var(--text-secondary); font-size: 13px; font-weight: 600; text-anchor: middle; pointer-events: none; opacity: .8; }
+  .lbl { fill: var(--text-secondary); font-size: 9px; text-anchor: middle; pointer-events: none; display: none; }
+  svg.zoomed .lbl, .lbl.show { display: block; }
+  .dim { opacity: .12; }
+  .ring { fill: none; stroke-width: 2; pointer-events: none; transform-box: fill-box; transform-origin: center; }
+  .ring.in { animation: ring 1.6s ease-out 2 forwards; }
+  .ring.out { stroke: var(--text-secondary); stroke-dasharray: 3 3; animation: ring 1.6s ease-out forwards; }
+  @keyframes ring { from { transform: scale(1); opacity: .9; } to { transform: scale(3.2); opacity: 0; } }
+  .beam { stroke-width: 1.5; stroke-dasharray: 4 4; animation: beam 4s linear forwards; pointer-events: none; }
+  .beam.out { stroke: var(--text-secondary); }
+  @keyframes beam { 0% { opacity: 0; stroke-dashoffset: 40; } 10% { opacity: .9; } 70% { opacity: .9; } 100% { opacity: 0; stroke-dashoffset: 0; } }
+  .src { fill: var(--text-primary); animation: beam 4s linear forwards; pointer-events: none; }
+
+  #list { overflow: auto; display: none; min-height: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { position: sticky; top: 0; background: var(--surface-0); text-align: left; font-weight: 600; color: var(--text-secondary);
+    padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: pointer; white-space: nowrap; user-select: none; }
+  th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td .gs { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  td .nm { color: var(--text-secondary); font-size: 11px; }
+  td.kind, td.num { white-space: nowrap; }
+  td.kind i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--surface-1); }
+  tbody tr.sel { background: var(--surface-1); box-shadow: inset 3px 0 0 var(--text-primary); }
+  tbody tr.new { animation: flash 2.5s ease-out; }
+  tbody tr.hide { display: none; }
+
+  aside { border-left: 1px solid var(--line); background: var(--surface-1); overflow: auto; padding: 20px; }
+  aside h2 { font-size: 15px; margin: 0 0 6px; line-height: 1.35; }
+  aside h3 { font-size: 12px; color: var(--text-secondary); margin: 18px 0 6px; font-weight: 600; }
+  aside .meta { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+  aside .text { white-space: pre-wrap; font-size: 13px; margin-top: 14px; }
+  aside .row { display: flex; gap: 8px; font-size: 12px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  aside .row .t { color: var(--text-secondary); font-variant-numeric: tabular-nums; flex: none; width: 92px; }
+  aside .row .in { color: var(--live); font-weight: 600; }
+  aside .links a { display: block; color: var(--text-primary); text-decoration: none; font-size: 12px; padding: 6px 8px;
+    border: 1px solid var(--line); border-radius: 6px; cursor: pointer; margin-bottom: 6px; }
+  aside .links a:hover { background: var(--surface-0); }
+  aside .empty { color: var(--text-secondary); font-size: 13px; }
+  aside .empty li { margin-bottom: 6px; }
+  .tip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; max-width: 320px; display: none;
+    box-shadow: 0 4px 16px rgba(0,0,0,.12); }
+  .tip b { display: block; font-weight: 500; color: var(--text-secondary); margin-bottom: 2px; }
+  code { font: 12px ui-monospace, Menlo, monospace; background: var(--surface-0); padding: 1px 4px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>brain</h1>
+    <span class="status"><span class="dot" id="dot"></span><span id="status">connecting...</span></span>
+    <span class="legend" id="legend"></span>
+    <input type="search" id="q" placeholder="Search memories..." autocomplete="off">
+  </header>
+  <div class="tiles" id="tiles"></div>
+  <section id="feed"><div class="ph">Live: every hook run, newest first</div><div id="events"></div></section>
+  <main>
+    <div class="tabs">
+      <button class="on" data-tab="map">Map</button><button data-tab="list">List</button>
+      <span class="hint" id="hint">Bigger dot = injected more. Scroll to zoom in and see names.</span>
+    </div>
+    <div id="stage"><svg id="svg"></svg></div>
+    <div id="list"><table><thead><tr id="thead"></tr></thead><tbody id="rows"></tbody></table></div>
+  </main>
+  <aside id="panel"></aside>
+  <div class="tip" id="tip"></div>
+</div>
+<script>
+const NS = "http://www.w3.org/2000/svg";
+// Three groups only, so every pair of colors stays distinguishable (also for color-blind readers).
+const GROUPS = [
+  ["Rules", "--s1", k => k === "feedback" || k === "user"],
+  ["Knowledge", "--s2", k => k === "project" || k === "reference" || k === "memory"],
+  ["Lessons", "--s3", k => k === "lesson"],
+];
+const group = k => GROUPS.find(g => g[2](k)) || GROUPS[1];
+const color = k => `var(${group(k)[1]})`;
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const $ = id => document.getElementById(id);
+const el = (tag, attrs, parent) => {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+};
+const ago = ms => {
+  if (!ms) return "never";
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return `${Math.floor(s)}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+};
+const clock = ms => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const day = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
+const stamp = ms => new Date(ms).toDateString() === new Date().toDateString() ? clock(ms) : `${day(ms)} ${clock(ms).slice(0, 5)}`;
+
+let D = null, nodes = [], byId = {}, edges = [], edgeEls = [], centers = {}, lastEvent = 0, lastSeen = 0;
+let selected = null, view = null, tab = "map", sortKey = "uses", sortDir = -1;
+const svg = $("svg"), tip = $("tip"), q = $("q");
+const radius = n => 5 + Math.sqrt(n.uses) * 3;
+
+// ---- live data: re-add the script tag every second; brain.py rewrites live.js on every hook run ----
+window.BRAIN_LIVE = data => {
+  lastSeen = Date.now();
+  if (D && data.generated === D.generated) return;
+  const first = !D;
+  const fresh = first ? [] : data.events.filter(e => e.id > lastEvent);
+  const sameNodes = D && data.nodes.map(n => n.id).join() === D.nodes.map(n => n.id).join();
+  D = data;
+  if (sameNodes) data.nodes.forEach(n => Object.assign(byId[n.id], n));
+  else build();
+  lastEvent = Math.max(0, ...data.events.map(e => e.id));
+  for (const n of nodes) n.el.setAttribute("r", radius(n));
+  renderTiles(fresh.length > 0);
+  renderFeed(fresh);
+  renderList(fresh);
+  if (selected && byId[selected]) select(selected, true);
+  else if (!selected) renderHelp();
+  fresh.slice().reverse().forEach(animate);
+  if (fresh.length) { $("dot").classList.remove("beat"); void $("dot").offsetWidth; $("dot").classList.add("beat"); }
+};
+function poll() {
+  const s = document.createElement("script");
+  s.src = "live.js?t=" + Date.now();
+  s.onload = s.onerror = () => s.remove();
+  document.head.appendChild(s);
+}
+poll();
+setInterval(poll, 1000);
+setInterval(tick, 1000);
+function tick() {
+  const off = !lastSeen || Date.now() - lastSeen > 5000;
+  $("dot").classList.toggle("off", off);
+  if (off) { $("status").textContent = "no live.js: run `brain map` once"; return; }
+  const ev = D.events[0];
+  $("status").textContent = `live · last hook run ${ev ? ago(ev.ts) : "never"}`;
+  document.querySelectorAll("[data-ago]").forEach(x => { x.textContent = ago(+x.dataset.ago); });
+}
+
+// ---- header + tiles ----
+function renderTiles(pulse) {
+  $("legend").innerHTML = GROUPS.map(([n, c, f]) =>
+    `<span><i style="background:var(${c})"></i>${n} ${nodes.filter(x => f(x.kind)).length}</span>`).join("");
+  const today = new Date().setHours(0, 0, 0, 0);
+  const evs = D.events.filter(e => e.ts >= today);
+  const prompts = evs.filter(e => e.event === "UserPromptSubmit");
+  const hit = prompts.filter(e => e.cands.some(c => c[3] === "injected")).length;
+  const injToday = evs.reduce((s, e) => s + e.cands.filter(c => c[3] === "injected").length, 0);
+  const unused = nodes.filter(n => !n.uses).length;
+  const projects = new Set(nodes.map(n => n.project)).size;
+  const tiles = [
+    ["Memories", nodes.length, `in ${projects} projects, ${edges.length} links`],
+    ["Never injected", unused, `${Math.round(unused / Math.max(1, nodes.length) * 100)}% of all memories`],
+    ["Hook runs today", evs.length, `${prompts.length} prompts, ${evs.length - prompts.length} session starts`],
+    ["Injected today", injToday, `${D.injections} all time, ${D.sessions} sessions`],
+    ["Prompt hit rate today", prompts.length ? Math.round(hit / prompts.length * 100) + "%" : "-", `${hit} of ${prompts.length} prompts got a memory`],
+  ];
+  $("tiles").innerHTML = tiles.map(([k, v, s]) =>
+    `<div class="tile${pulse ? " flash" : ""}"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
+}
+
+// ---- feed ----
+function renderFeed(fresh) {
+  const ids = new Set(fresh.map(e => e.id));
+  $("events").innerHTML = D.events.length ? D.events.map(e => {
+    const inj = e.cands.filter(c => c[3] === "injected").length;
+    const what = e.event === "SessionStart" ? "session start" : "prompt";
+    const cands = e.cands.slice(0, 5).map(([id, hits, gh, why]) => {
+      const n = byId[id];
+      if (!n) return "";
+      const cls = why === "injected" ? "in" : "out";
+      return `<div class="c ${cls}" data-id="${id}" title="${esc(n.gist)}"><i style="background:${color(n.kind)}"></i>
+        <span class="g">#${id} ${esc(n.gist)}</span><span class="why">${esc(why)}</span></div>`;
+    }).join("");
+    const more = e.cands.length > 5 ? `<div class="note">+${e.cands.length - 5} more</div>` : "";
+    const words = e.terms.length ? `<div class="words">${e.terms.slice(0, 12).map(t => `<span>${esc(t)}</span>`).join("")}</div>` : "";
+    return `<div class="ev${ids.has(e.id) ? " new" : ""}">
+      <div class="top"><span class="t">${stamp(e.ts)}</span><span class="what">${what}</span><span>${esc(e.project)}</span>
+        <span class="n${inj ? " hit" : ""}">${inj} in</span></div>
+      <div class="note">${esc(e.note)}</div>${words}${cands}${more}</div>`;
+  }).join("") : `<p class="ev note">Nothing yet. Type a prompt in any Claude session.</p>`;
+  $("events").querySelectorAll(".c[data-id]").forEach(c => c.addEventListener("click", () => select(+c.dataset.id)));
+}
+
+// ---- map ----
+function build() {
+  nodes = D.nodes.map(n => ({ ...n }));
+  byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+  edges = D.edges.filter(([a, b]) => byId[a] && byId[b]);
+  const projects = [...new Set(nodes.map(n => n.project))].sort((a, b) =>
+    nodes.filter(n => n.project === b).length - nodes.filter(n => n.project === a).length);
+  // Each project gets a center on a ring; a small force sim pulls its nodes there.
+  const W = 1000, H = 760;
+  centers = {};
+  projects.forEach((p, i) => {
+    const a = i / projects.length * Math.PI * 2 - Math.PI / 2;
+    centers[p] = i === 0 || projects.length === 1 ? [W * 0.42, H / 2] : [W * 0.42 + Math.cos(a) * 375, H / 2 + Math.sin(a) * 300];
+  });
+  let seed = 7;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  nodes.forEach(n => { const [cx, cy] = centers[n.project]; n.x = cx + (rand() - .5) * 80; n.y = cy + (rand() - .5) * 80; n.vx = n.vy = 0; });
+  for (let t = 0; t < 400; t++) {
+    const k = 1 - t / 400;
+    for (const n of nodes) { const [cx, cy] = centers[n.project]; n.vx += (cx - n.x) * 0.012; n.vy += (cy - n.y) * 0.012; }
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j];
+      let dx = b.x - a.x, dy = b.y - a.y; const d2 = dx * dx + dy * dy || 1, d = Math.sqrt(d2);
+      const min = radius(a) + radius(b) + 14;
+      const f = (a.project === b.project ? 220 : 900) / d2 + (d < min ? (min - d) * 0.3 : 0);
+      dx /= d; dy /= d; a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
+    }
+    for (const [s, e] of edges) {
+      const a = byId[s], b = byId[e], dx = b.x - a.x, dy = b.y - a.y;
+      a.vx += dx * 0.004; a.vy += dy * 0.004; b.vx -= dx * 0.004; b.vy -= dy * 0.004;
+    }
+    for (const n of nodes) { n.vx *= 0.6; n.vy *= 0.6; n.x += n.vx * k; n.y += n.vy * k; }
+  }
+  svg.innerHTML = "";
+  if (!view) {
+    const xs = nodes.map(n => n.x), ys = nodes.map(n => n.y);
+    view = { x: Math.min(...xs) - 80, y: Math.min(...ys) - 60, w: Math.max(...xs) - Math.min(...xs) + 160, h: Math.max(...ys) - Math.min(...ys) + 120 };
+  }
+  setView();
+  const gEdges = el("g", {}, svg), gLabels = el("g", {}, svg), gNodes = el("g", {}, svg);
+  svg.fx = el("g", {}, svg);
+  for (const p of projects) {
+    const mine = nodes.filter(n => n.project === p);
+    const top = Math.min(...mine.map(n => n.y - radius(n)));
+    const cx = mine.reduce((s, n) => s + n.x, 0) / mine.length;
+    centers[p] = [cx, top - 46];
+    el("text", { x: cx, y: top - 12, class: "cluster" }, gLabels).textContent = p;
+  }
+  edgeEls = edges.map(([s, e]) => [s, e, el("line", { x1: byId[s].x, y1: byId[s].y, x2: byId[e].x, y2: byId[e].y, class: "edge" }, gEdges)]);
+  for (const n of nodes) {
+    n.el = el("circle", { cx: n.x, cy: n.y, r: radius(n), class: "node", fill: color(n.kind) }, gNodes);
+    n.lbl = el("text", { x: n.x, y: n.y + radius(n) + 10, class: "lbl" }, gLabels);
+    n.lbl.textContent = n.name.length > 26 ? n.name.slice(0, 25) + "…" : n.name;
+    n.el.addEventListener("mousemove", ev => {
+      tip.innerHTML = `<b>#${n.id} ${esc(n.kind)} · ${esc(n.project)} · injected ${n.uses}x</b>${esc(n.gist)}`;
+      tip.style.display = "block";
+      tip.style.left = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+      tip.style.top = (ev.clientY + 14) + "px";
+    });
+    n.el.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+    n.el.addEventListener("click", ev => { ev.stopPropagation(); select(n.id); });
+  }
+  runSearch();
+}
+function setView() {
+  svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
+  svg.classList.toggle("zoomed", view.w < 650);
+}
+
+// A hook run: beams from the project label to every memory it weighed, rings on the ones it looked at.
+function animate(e) {
+  const nearest = e.cands.map(c => byId[c[0]]).filter(Boolean);
+  if (!nearest.length) return;
+  const [sx, sy] = centers[e.project] || [view.x + view.w / 2, view.y + 20];
+  el("circle", { cx: sx, cy: sy, r: 5, class: "src" }, svg.fx);
+  for (const [id, , , why] of e.cands) {
+    const n = byId[id];
+    if (!n) continue;
+    const hit = why === "injected";
+    el("line", { x1: sx, y1: sy, x2: n.x, y2: n.y, class: "beam" + (hit ? "" : " out"), stroke: hit ? color(n.kind) : "" }, svg.fx);
+    el("circle", { cx: n.x, cy: n.y, r: radius(n), class: "ring " + (hit ? "in" : "out"), stroke: hit ? color(n.kind) : "" }, svg.fx);
+  }
+  setTimeout(() => { while (svg.fx.childElementCount > 300) svg.fx.firstChild.remove(); }, 4200);
+}
+
+// ---- list ----
+const COLS = [
+  ["id", "#", "num"], ["gist", "Memory", ""], ["kind", "Kind", ""], ["project", "Project", ""],
+  ["uses", "Injected", "num"], ["lastUsed", "Last injected", "num"], ["updated", "Updated", "num"],
+];
+$("thead").innerHTML = COLS.map(([k, n, c]) => `<th class="${c}" data-k="${k}">${n}</th>`).join("");
+$("thead").querySelectorAll("th").forEach(th => th.addEventListener("click", () => {
+  sortDir = sortKey === th.dataset.k ? -sortDir : -1; sortKey = th.dataset.k; renderList([]);
+}));
+function renderList(fresh) {
+  const hot = new Set(fresh.flatMap(e => e.cands.map(c => c[0])));
+  const rows = nodes.slice().sort((a, b) => {
+    const x = a[sortKey] ?? 0, y = b[sortKey] ?? 0;
+    return (x < y ? -1 : x > y ? 1 : a.id - b.id) * sortDir;
+  });
+  $("thead").querySelectorAll("th").forEach(th => {
+    const name = COLS.find(c => c[0] === th.dataset.k)[1];
+    th.textContent = name + (th.dataset.k === sortKey ? (sortDir < 0 ? " ↓" : " ↑") : "");
+  });
+  $("rows").innerHTML = rows.map(n => `<tr data-id="${n.id}" class="${hot.has(n.id) ? "new" : ""}${n.id === selected ? " sel" : ""}">
+    <td class="num">${n.id}</td><td><div class="gs">${esc(n.gist)}</div><div class="nm">${esc(n.name)}</div></td>
+    <td class="kind"><i style="background:${color(n.kind)}"></i>${esc(n.kind)}</td><td>${esc(n.project)}</td>
+    <td class="num">${n.uses}</td><td class="num" ${n.lastUsed ? `data-ago="${n.lastUsed}"` : ""}>${ago(n.lastUsed)}</td>
+    <td class="num">${n.updated ? day(n.updated) : "-"}</td></tr>`).join("");
+  $("rows").querySelectorAll("tr").forEach(tr => tr.addEventListener("click", () => select(+tr.dataset.id)));
+  runSearch();
+}
+document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
+  $("stage").style.display = tab === "map" ? "" : "none";
+  $("list").style.display = tab === "list" ? "block" : "none";
+  $("hint").textContent = tab === "map" ? "Bigger dot = injected more. Scroll to zoom in and see names." : "Click a column to sort.";
+}));
+
+// ---- detail panel ----
+function renderHelp() {
+  $("panel").innerHTML = `<h2>How to read this</h2><ul class="empty">
+    <li>Every message you send in Claude runs the brain hook. Each run shows up on the left, live.</li>
+    <li>On the map, dotted grey lines are memories the hook looked at and dropped. Colored lines are memories it injected into the chat.</li>
+    <li>Each dropped memory says why, for example "1 words in gist, need 2".</li>
+    <li>Click any dot, row or feed line to read that memory and its history.</li>
+  </ul><p class="empty">Try it: send a message in any Claude session, then watch this page.</p>`;
+}
+function select(id, refresh) {
+  const n = byId[id];
+  if (!n) return;
+  selected = id;
+  nodes.forEach(m => { m.el.classList.toggle("sel", m.id === id); });
+  $("rows").querySelectorAll("tr").forEach(tr => tr.classList.toggle("sel", +tr.dataset.id === id));
+  const near = new Set([id]);
+  edges.forEach(([a, b]) => { if (a === id) near.add(b); if (b === id) near.add(a); });
+  if (!refresh) applyDim(m => near.has(m.id));
+  nodes.forEach(m => m.lbl.classList.toggle("show", near.has(m.id)));
+  const linked = [...near].filter(x => x !== id).map(x => byId[x]);
+  const hist = D.events.flatMap(e => e.cands.filter(c => c[0] === id).map(c => [e, c]));
+  $("panel").innerHTML = `<h2>${esc(n.gist)}</h2>
+    <div class="meta">#${n.id} · ${esc(n.kind)} · ${esc(n.project)} · ${esc(n.name)}<br>
+      injected ${n.uses}x, last <span ${n.lastUsed ? `data-ago="${n.lastUsed}"` : ""}>${ago(n.lastUsed)}</span>
+      ${n.updated ? ` · updated ${day(n.updated)}` : ""}<br><code>brain show ${n.id}</code></div>
+    ${n.text.trim() === n.gist.trim() ? "" : `<div class="text">${esc(n.text)}</div>`}
+    <h3>Hook history (${hist.length})</h3>
+    ${hist.length ? hist.slice(0, 30).map(([e, c]) => `<div class="row"><span class="t">${stamp(e.ts)}</span>
+      <span>${e.event === "SessionStart" ? "start" : "prompt"}</span>
+      <span class="${c[3] === "injected" ? "in" : ""}">${esc(c[3])}</span></div>`).join("")
+      : `<p class="empty">No hook run has weighed this memory yet.</p>`}
+    ${linked.length ? `<h3>Linked (${linked.length})</h3><div class="links">${linked.map(m =>
+      `<a data-id="${m.id}">#${m.id} ${esc(m.gist)}</a>`).join("")}</div>` : ""}`;
+  $("panel").querySelectorAll("a[data-id]").forEach(a => a.addEventListener("click", () => select(+a.dataset.id)));
+}
+function applyDim(keep) {
+  nodes.forEach(m => m.el.classList.toggle("dim", !keep(m)));
+  edgeEls.forEach(([a, b, l]) => l.classList.toggle("dim", !(keep(byId[a]) && keep(byId[b]))));
+}
+function unselect() {
+  selected = null;
+  nodes.forEach(m => { m.el.classList.remove("sel"); m.lbl.classList.remove("show"); });
+  $("rows").querySelectorAll("tr.sel").forEach(tr => tr.classList.remove("sel"));
+  renderHelp(); runSearch();
+}
+svg.addEventListener("click", () => { if (!moved) unselect(); });
+
+// ---- search ----
+function runSearch() {
+  const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const match = m => words.every(w => (m.gist + " " + m.text + " " + m.project + " " + m.name).toLowerCase().includes(w));
+  if (!selected) applyDim(words.length ? match : () => true);
+  $("rows").querySelectorAll("tr").forEach(tr => tr.classList.toggle("hide", words.length > 0 && !match(byId[+tr.dataset.id])));
+}
+q.addEventListener("input", () => { if (selected) unselect(); else runSearch(); });
+
+// ---- pan + zoom ----
+let drag = null, moved = false;
+svg.addEventListener("mousedown", ev => { drag = [ev.clientX, ev.clientY, view.x, view.y]; moved = false; svg.classList.add("dragging"); });
+addEventListener("mouseup", () => { drag = null; svg.classList.remove("dragging"); setTimeout(() => { moved = false; }, 0); });
+addEventListener("mousemove", ev => {
+  if (!drag) return;
+  const r = svg.getBoundingClientRect(), s = Math.max(view.w / r.width, view.h / r.height);
+  if (Math.abs(ev.clientX - drag[0]) + Math.abs(ev.clientY - drag[1]) > 3) moved = true;
+  view.x = drag[2] - (ev.clientX - drag[0]) * s; view.y = drag[3] - (ev.clientY - drag[1]) * s; setView();
+});
+svg.addEventListener("wheel", ev => {
+  ev.preventDefault();
+  const r = svg.getBoundingClientRect(), f = Math.exp(ev.deltaY * 0.0015);
+  const s = Math.max(view.w / r.width, view.h / r.height);
+  const px = view.x + (ev.clientX - r.left) * s, py = view.y + (ev.clientY - r.top) * s;
+  view = { x: px - (px - view.x) * f, y: py - (py - view.y) * f, w: view.w * f, h: view.h * f }; setView();
+}, { passive: false });
+</script>
+</body>
+</html>
