@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>brain - usage savings</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-0: #f6f6f4; --surface-1: #ffffff; --line: #e4e4e0; --grid: #efefec;
+    --text-primary: #191919; --text-secondary: #666666;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --mark: #191919;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --surface-0: #111111; --surface-1: #191919; --line: #2c2c2c; --grid: #242424;
+      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --mark: #efefef;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh;
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; padding: 32px; }
+  main { max-width: 1080px; margin: 0 auto; display: grid; gap: 20px; }
+  header h1 { font-size: 22px; margin: 0 0 4px; font-weight: 600; }
+  header p, .note { color: var(--text-secondary); margin: 0; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .card { background: var(--surface-1); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .tile .label { color: var(--text-secondary); font-size: 12px; }
+  .tile .value { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; margin: 4px 0 2px; }
+  .tile .sub { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+  h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; margin: 10px 0 4px; color: var(--text-secondary); font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  svg { display: block; width: 100%; height: auto; overflow: visible; }
+  svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .tip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none;
+    font-variant-numeric: tabular-nums; min-width: 150px; }
+  .tip b { display: block; margin-bottom: 4px; }
+  .tip div { display: flex; justify-content: space-between; gap: 12px; }
+  .tip span:last-child { color: var(--text-primary); }
+  details summary { cursor: pointer; color: var(--text-secondary); }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-variant-numeric: tabular-nums; font-size: 12px; }
+  th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--grid); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--text-secondary); font-weight: 500; }
+  @media (max-width: 760px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<main>
+  <header>
+    <h1>Claude Code usage savings</h1>
+    <p id="sub"></p>
+  </header>
+  <section class="tiles" id="tiles"></section>
+  <section class="card">
+    <h2>Cost per message you send</h2>
+    <p class="note">Weighted tokens per prompt, trailing 7 days (one busy agent day does not spike it). Lower is better. Dashed line = brain + handoff go-live.</p>
+    <div id="perPrompt"></div>
+  </section>
+  <section class="card">
+    <h2>Weekly usage by source</h2>
+    <p class="note">Weighted tokens (millions). Total tracks how much you worked; the chart above is the fair comparison.</p>
+    <div class="legend" id="legend"></div>
+    <div id="weekly"></div>
+  </section>
+  <section class="card">
+    <details>
+      <summary>Table view (daily)</summary>
+      <div id="table"></div>
+    </details>
+    <p class="note" id="weightNote" style="margin-top:10px"></p>
+  </section>
+</main>
+<div class="tip" id="tip"></div>
+</div>
+<script>
+const DATA = /*DATA*/null;
+const SERIES = [["main", "Main chat", "--s1"], ["agent", "Agents", "--s2"], ["dale", "Dale", "--s3"], ["advisor", "Advisor", "--s4"]];
+const NS = "http://www.w3.org/2000/svg";
+const M = v => v / 1e6;
+const fmtM = v => (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + "M";
+const fmtK = v => v >= 1e6 ? (v / 1e6).toFixed(1) + "M" : (v / 1e3).toFixed(0) + "k";
+const iso = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+const total = d => d.main + d.agent + d.dale + d.advisor;
+const tip = document.getElementById("tip");
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function showTip(ev, title, rows) {
+  tip.innerHTML = `<b>${title}</b>` + rows.map(([k, v]) => `<div><span>${k}</span><span>${v}</span></div>`).join("");
+  tip.style.display = "block";
+  const x = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8);
+  tip.style.left = x + "px"; tip.style.top = (ev.clientY + 14) + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+function niceMax(v) {
+  const p = Math.pow(10, Math.floor(Math.log10(v || 1)));
+  return [1, 2, 2.5, 5, 10].map(s => s * p).find(s => s >= v);
+}
+
+// ---- before / after ----
+const byDay = Object.fromEntries(DATA.days.map(d => [d.day, d]));
+const days = [];
+for (let dt = new Date("2026-10-01T00:00:00"); iso(dt) <= DATA.generated.slice(0, 10); dt.setDate(dt.getDate() + 1))
+  days.push(byDay[iso(dt)] || { day: iso(dt), main: 0, agent: 0, dale: 0, advisor: 0, big: 0, prompts: 0, inj: 0, injtok: 0 });
+while (days.length && !days[0].prompts) days.shift();  // start at the first day with a prompt
+const after = days.filter(d => d.day >= DATA.goLive);
+const beforeAll = days.filter(d => d.day < DATA.goLive && d.prompts > 0);
+const before = beforeAll.slice(-14);
+function summary(list) {
+  const w = list.reduce((s, d) => s + total(d), 0), p = list.reduce((s, d) => s + d.prompts, 0);
+  const main = list.reduce((s, d) => s + d.main, 0), big = list.reduce((s, d) => s + d.big, 0);
+  return { w, p, perPrompt: p ? w / p : 0, bigShare: main ? big / main : 0, n: list.length };
+}
+const B = summary(before), A = summary(after);
+const inj = DATA.days.reduce((s, d) => s + d.inj, 0), injTok = DATA.days.reduce((s, d) => s + d.injtok, 0);
+const memCount = Object.values(DATA.memories).reduce((a, b) => a + b, 0);
+const change = A.p ? (A.perPrompt / B.perPrompt - 1) * 100 : null;
+
+document.getElementById("sub").textContent =
+  `Generated ${DATA.generated}. Before = last ${B.n} active days before ${DATA.goLive}; after = ${A.n} day(s) since.` +
+  (A.n < 7 ? " After has under 7 days of data: read it as a trend once a week has passed." : "");
+const tiles = [
+  ["Per prompt, before", fmtK(B.perPrompt), `${B.p} prompts, ${fmtM(M(B.w))} total`],
+  ["Per prompt, after", A.p ? fmtK(A.perPrompt) : "no data", A.n >= 7
+    ? `${change > 0 ? "+" : ""}${change.toFixed(0)}% vs before, ${A.p} prompts`
+    : `${A.p} prompts; % shown after 7 active days (${A.n} so far)`],
+  ["Main chat over 200k context", `${(B.bigShare * 100).toFixed(0)}% → ${A.p ? (A.bigShare * 100).toFixed(0) + "%" : "-"}`, "share of main-chat cost; handoff aims to cut this"],
+  ["Brain injections", String(inj), `${injTok.toLocaleString()} tokens injected, ${memCount} memories`],
+];
+document.getElementById("tiles").innerHTML = tiles.map(([l, v, s]) =>
+  `<div class="card tile"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${s}</div></div>`).join("");
+
+// ---- per-prompt line ----
+(function () {
+  const pts = days.map((d, i) => {
+    const win = days.slice(Math.max(0, i - 6), i + 1), p = win.reduce((s, x) => s + x.prompts, 0);
+    return { day: d.day, v: p ? win.reduce((s, x) => s + total(x), 0) / p : null, p: d.prompts, today: d.prompts ? total(d) / d.prompts : null };
+  }).filter(p => p.v !== null);
+  const W = 1000, H = 240, L = 48, R = 12, T = 12, Bm = 26;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, document.getElementById("perPrompt"));
+  const all = days.map(d => d.day);
+  const x = day => L + (all.indexOf(day) + 0.5) / all.length * (W - L - R);
+  const ymax = niceMax(Math.max(...pts.map(p => p.v)));
+  const y = v => T + (1 - v / ymax) * (H - T - Bm);
+  for (let i = 0; i <= 4; i++) {
+    const v = ymax * i / 4;
+    el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--grid)" }, svg);
+    el("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = v ? fmtK(v) : "0";
+  }
+  all.forEach((d, i) => { if (i % 7 === 0) el("text", { x: x(d), y: H - 6, "text-anchor": "middle" }, svg).textContent = d.slice(5); });
+  if (all.includes(DATA.goLive) || after.length) {
+    const gx = x(DATA.goLive) - (W - L - R) / all.length / 2;
+    el("line", { x1: gx, x2: gx, y1: T, y2: H - Bm, stroke: "var(--mark)", "stroke-dasharray": "4 4", opacity: .5 }, svg);
+    el("text", { x: gx - 6, y: T + 10, "text-anchor": "end" }, svg).textContent = "go-live";
+  }
+  el("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${x(p.day)},${y(p.v)}`).join(""), fill: "none",
+    stroke: "var(--s1)", "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+  const cross = el("line", { y1: T, y2: H - Bm, stroke: "var(--text-secondary)", opacity: 0 }, svg);
+  const dot = el("circle", { r: 4.5, fill: "var(--s1)", stroke: "var(--surface-1)", "stroke-width": 2, opacity: 0 }, svg);
+  const hit = el("rect", { x: L, y: T, width: W - L - R, height: H - T - Bm, fill: "transparent" }, svg);
+  hit.addEventListener("mousemove", ev => {
+    const r = svg.getBoundingClientRect(), mx = (ev.clientX - r.left) / r.width * W;
+    const p = pts.reduce((a, b) => Math.abs(x(b.day) - mx) < Math.abs(x(a.day) - mx) ? b : a);
+    cross.setAttribute("x1", x(p.day)); cross.setAttribute("x2", x(p.day)); cross.setAttribute("opacity", .4);
+    dot.setAttribute("cx", x(p.day)); dot.setAttribute("cy", y(p.v)); dot.setAttribute("opacity", 1);
+    showTip(ev, p.day, [["7-day per prompt", fmtK(p.v)], ["This day", p.today ? fmtK(p.today) : "-"], ["Prompts", p.p]]);
+  });
+  hit.addEventListener("mouseleave", () => { hideTip(); cross.setAttribute("opacity", 0); dot.setAttribute("opacity", 0); });
+})();
+
+// ---- weekly stacked bars ----
+(function () {
+  const weeks = {};
+  for (const d of days) {
+    const dt = new Date(d.day + "T00:00:00"); dt.setDate(dt.getDate() - (dt.getDay() + 6) % 7);
+    const k = iso(dt);
+    const w = weeks[k] || (weeks[k] = { week: k, main: 0, agent: 0, dale: 0, advisor: 0, prompts: 0 });
+    for (const [s] of SERIES) w[s] += d[s];
+    w.prompts += d.prompts;
+  }
+  const list = Object.values(weeks).sort((a, b) => a.week < b.week ? -1 : 1);
+  document.getElementById("legend").innerHTML = SERIES.map(([, n, c]) => `<span><i style="background:var(${c})"></i>${n}</span>`).join("");
+  const W = 1000, H = 260, L = 48, R = 12, T = 12, Bm = 26;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, document.getElementById("weekly"));
+  const ymax = niceMax(Math.max(...list.map(w => M(total(w)))));
+  const y = v => T + (1 - v / ymax) * (H - T - Bm);
+  for (let i = 0; i <= 4; i++) {
+    const v = ymax * i / 4;
+    el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--grid)" }, svg);
+    el("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = v + "M";
+  }
+  const slot = (W - L - R) / list.length, bw = Math.min(56, slot * 0.6);
+  list.forEach((w, i) => {
+    const cx = L + slot * (i + 0.5);
+    let base = 0;
+    const g = el("g", {}, svg);
+    SERIES.forEach(([s, , c], si) => {
+      const v = M(w[s]); if (v <= 0) return;
+      const top = SERIES.slice(si + 1).every(([s2]) => w[s2] <= 0);
+      const y0 = y(base), y1 = y(base + v), h = Math.max(0, y0 - y1 - 2);
+      el("rect", { x: cx - bw / 2, y: y1, width: bw, height: h, rx: top ? 4 : 0, fill: `var(${c})` }, g);
+      base += v;
+    });
+    el("text", { x: cx, y: H - 6, "text-anchor": "middle" }, svg).textContent = w.week.slice(5);
+    if (w.week <= DATA.goLive && new Date(w.week).getTime() + 7 * 864e5 > new Date(DATA.goLive).getTime())
+      el("text", { x: cx, y: y(M(total(w))) - 6, "text-anchor": "middle" }, svg).textContent = "go-live week";
+    const hit = el("rect", { x: cx - slot / 2, y: T, width: slot, height: H - T - Bm, fill: "transparent" }, svg);
+    hit.addEventListener("mousemove", ev => showTip(ev, "Week of " + w.week,
+      [...SERIES.map(([s, n]) => [n, fmtM(M(w[s]))]), ["Total", fmtM(M(total(w)))], ["Prompts", w.prompts]]));
+    hit.addEventListener("mouseleave", hideTip);
+  });
+})();
+
+// ---- table ----
+document.getElementById("table").innerHTML = "<table><tr><th>Day</th><th>Prompts</th><th>Main</th><th>Agents</th><th>Dale</th>" +
+  "<th>Advisor</th><th>Per prompt</th><th>Injections</th></tr>" +
+  days.slice().reverse().map(d => `<tr><td>${d.day}</td><td>${d.prompts}</td><td>${fmtM(M(d.main))}</td><td>${fmtM(M(d.agent))}</td>` +
+    `<td>${fmtM(M(d.dale))}</td><td>${fmtM(M(d.advisor))}</td><td>${d.prompts ? fmtK(total(d) / d.prompts) : "-"}</td><td>${d.inj}</td></tr>`).join("") +
+  "</table>";
+const w = DATA.weight;
+document.getElementById("weightNote").textContent =
+  `Weight = input x${w.inp} + output x${w.out} + cache write x${w.cw} + cache read x${w.cr} (input-equivalent tokens). ` +
+  `Each API call counted once. Advisor counted separately from the call that asked it. Days in local time.`;
+</script>
+</body>
+</html>
